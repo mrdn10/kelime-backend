@@ -1,0 +1,12 @@
+{
+  "name": "kelime-backend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Kelime AI backend (Anthropic proxy)",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
