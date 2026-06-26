@@ -33,6 +33,11 @@ try {
 const API_KEY = process.env.ANTHROPIC_API_KEY;
 const PORT = process.env.PORT || 5173;
 const MODEL = process.env.MODEL || "claude-sonnet-4-6";
+// Raporlar: kalıcı disk yoluna yaz (Render'da DATA_DIR=disk mount yolu). Yoksa proje klasörü.
+const DATA_DIR = process.env.DATA_DIR || __dirname;
+const REPORTS_FILE = path.join(DATA_DIR, "reports.jsonl");
+const ADMIN_KEY = process.env.ADMIN_KEY || "";   // "raporları gör" sayfasını korur
+try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch (e) {}
 
 if (!API_KEY) {
   console.error("\n  HATA: ANTHROPIC_API_KEY tanımlı değil.\n");
@@ -137,6 +142,32 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
     return res.end("Kelime backend calisiyor.");
   }
+  // --- Raporları gör (şifreli): /admin/reports?key=...  (ham veri için &format=json) ---
+  if (req.method === "GET" && req.url.split("?")[0] === "/admin/reports") {
+    let key = "", fmt = "";
+    try { const u = new URL(req.url, "http://x"); key = u.searchParams.get("key") || ""; fmt = u.searchParams.get("format") || ""; } catch (e) {}
+    if (!ADMIN_KEY || key !== ADMIN_KEY) {
+      res.writeHead(401, { "Content-Type": "text/plain; charset=utf-8" });
+      return res.end("Yetkisiz. Dogru ?key=... gerekli (ADMIN_KEY ortam degiskeni).");
+    }
+    let items = [];
+    try {
+      const txt = fs.readFileSync(REPORTS_FILE, "utf8");
+      items = txt.split("\n").filter(Boolean).map((l) => { try { return JSON.parse(l); } catch (e) { return null; } }).filter(Boolean);
+    } catch (e) { items = []; }
+    items.reverse(); // en yeni üstte
+    if (fmt === "json") {
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+      return res.end(JSON.stringify(items, null, 2));
+    }
+    const RL = { meaning: "Anlam", example: "Örnek cümle", ipa: "Telaffuz (IPA)", spelling: "Yazım", pos: "Tür", other: "Diğer" };
+    const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;" }[c]));
+    const dt = (r) => { const t = r.serverTs || (r.ts ? new Date(r.ts).toISOString() : ""); return esc((t || "").replace("T", " ").slice(0, 19)); };
+    const reasons = (r) => esc((Array.isArray(r.reasons) ? r.reasons : []).map((x) => RL[x] || x).join(", "));
+    const rows = items.map((r) => `<tr><td>${dt(r)}</td><td><b>${esc(r.en)}</b><div class="tr">${esc(r.tr)}</div></td><td>${reasons(r)}</td><td>${esc(r.note)}</td><td class="meta">${esc(r.cat)} ${esc(r.level)}</td></tr>`).join("");
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    return res.end(`<!doctype html><html lang="tr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Bildirilen kelimeler</title><style>body{font-family:system-ui,-apple-system,sans-serif;margin:20px;background:#0d0c14;color:#eaeaf0}h1{font-size:19px;margin:0 0 14px}table{border-collapse:collapse;width:100%;font-size:14px}th,td{border:1px solid #2a2740;padding:8px 10px;text-align:left;vertical-align:top}th{background:#1d1a30;position:sticky;top:0}tr:nth-child(even){background:#13111f}.tr{color:#9a97b5;font-size:12px;margin-top:2px}.meta{color:#7a7790;font-size:12px;white-space:nowrap}.empty{color:#888}</style><h1>Bildirilen kelimeler (${items.length})</h1>${items.length ? `<table><thead><tr><th>Tarih</th><th>Kelime</th><th>Sebep</th><th>Not</th><th>Kategori/Seviye</th></tr></thead><tbody>${rows}</tbody></table>` : `<p class="empty">Henüz bildirim yok.</p>`}</html>`);
+  }
   // --- Kelime bildirimi (rapor) ucu: reports.jsonl dosyasına ekler ---
   if (req.method === "POST" && req.url === "/api/report") {
     let raw = "";
@@ -145,7 +176,7 @@ const server = http.createServer(async (req, res) => {
       try {
         const rep = JSON.parse(raw || "{}");
         rep.serverTs = new Date().toISOString();
-        fs.appendFile(path.join(__dirname, "reports.jsonl"), JSON.stringify(rep) + "\n", (err) => {
+        fs.appendFile(REPORTS_FILE, JSON.stringify(rep) + "\n", (err) => {
           if (err) console.error("Rapor yazılamadı:", err.message);
         });
         res.writeHead(200, { "Content-Type": "application/json" });
