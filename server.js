@@ -62,19 +62,26 @@ function callAnthropic(word, forceLang) {
     const prompt =
       `You are a bilingual English-Turkish dictionary. The user typed: "${word}".\n` +
       dir + `\n` +
-      `CASE A — input is ENGLISH: list its distinct Turkish meanings (senses), 1 to 6 items, ` +
+      `First decide whether the input is a REAL, correctly-spelled word (English or Turkish).\n` +
+      `CASE A — input is a REAL ENGLISH word: list its distinct Turkish meanings (senses), 1 to 6 items, ` +
       `most common first, each a short Turkish meaning of a few words. The headword is the English word itself.\n` +
-      `CASE B — input is TURKISH: list its distinct English equivalents (the English words that mean it), ` +
+      `CASE B — input is a REAL TURKISH word: list its distinct English equivalents (the English words that mean it), ` +
       `1 to 6 items, most common first, each a single English word or short phrase. The headword is the FIRST/most common English equivalent.\n` +
-      `Always also give: the part of speech, the IPA pronunciation of the ENGLISH headword, and ONE short natural ` +
+      `CASE C — input is NOT a valid word (a misspelling or nonsense): DO NOT invent any meaning. Set "meanings" to an empty array []. ` +
+      `If it looks like a MISSPELLING of one or more real English or Turkish words, put up to 4 closest correctly-spelled real words (most likely first) into "suggestions". ` +
+      `If it is complete gibberish with no plausible real word, set "suggestions" to an empty array [].\n` +
+      `CRITICAL: never invent meanings for words that do not exist, and never silently fix spelling by changing the headword — if the word is misspelled, use CASE C (suggestions) instead of guessing a meaning.\n` +
+      `For CASE A/B also give: the part of speech, the IPA pronunciation of the ENGLISH headword, and ONE short natural ` +
       `English example sentence (using the English headword) with its Turkish translation.\n` +
       `Also set "otherLang" to true if the typed word "${word}" is ALSO a valid, common word in the OTHER language ` +
       `(so it could meaningfully be interpreted the other way too), otherwise false.\n` +
       `Respond ONLY with a JSON object, no markdown, no extra text, in exactly this shape:\n` +
       `{"inputLang":"en|tr","otherLang":true|false,"headword":"the English word","meanings":["item1","item2"],` +
+      `"suggestions":["closest real word 1","closest real word 2"],` +
       `"pos":"noun|verb|adj|adv|prep|conj|phrase","exEn":"a short English example sentence",` +
       `"exTr":"its Turkish translation","ipa":"/IPA of the English headword/"}\n` +
-      `Note: when inputLang is "en", meanings are Turkish; when inputLang is "tr", meanings are English equivalents.`;
+      `Note: when inputLang is "en", meanings are Turkish; when inputLang is "tr", meanings are English equivalents. ` +
+      `For a valid word, "suggestions" must be an empty array []. For CASE C, "meanings" must be [] and only "suggestions" matters.`;
 
     const payload = JSON.stringify({
       model: MODEL,
