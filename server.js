@@ -129,6 +129,49 @@ function callAnthropic(word, forceLang) {
   });
 }
 
+// ---- Hız sınırı (bağımlılıksız, bellek içi) ----
+// Amaç: Anthropic uç noktası para harcıyor. Kötüye kullanım faturayı şişirmesin.
+// Render tek örnek çalıştığı sürece bellek içi sayaç yeterli; ölçeklenirse Redis gerekir.
+const RL = {
+  perMin:   Number(process.env.RL_PER_MIN   || 8),     // IP başına / dakika
+  perDay:   Number(process.env.RL_PER_DAY   || 60),    // IP başına / gün
+  globalDay:Number(process.env.RL_GLOBAL_DAY|| 4000),  // tüm sunucu / gün (güvenlik sibobu)
+};
+const _hits = new Map();                 // ip -> { m:{n,reset}, d:{n,reset} }
+let _global = { n: 0, reset: Date.now() + 864e5 };
+
+function clientIp(req) {
+  // Render/proxy arkasında gerçek IP x-forwarded-for'un İLK değeridir
+  const xf = req.headers["x-forwarded-for"];
+  if (xf) return String(xf).split(",")[0].trim();
+  return req.socket.remoteAddress || "?";
+}
+
+// Sınıra takıldıysa { retryAfter } döner, temizse null
+function rateLimit(req) {
+  const now = Date.now();
+  if (now > _global.reset) _global = { n: 0, reset: now + 864e5 };
+  if (_global.n >= RL.globalDay) return { retryAfter: Math.ceil((_global.reset - now) / 1000), scope: "global" };
+
+  const ip = clientIp(req);
+  let h = _hits.get(ip);
+  if (!h) { h = { m: { n: 0, reset: now + 6e4 }, d: { n: 0, reset: now + 864e5 } }; _hits.set(ip, h); }
+  if (now > h.m.reset) h.m = { n: 0, reset: now + 6e4 };
+  if (now > h.d.reset) h.d = { n: 0, reset: now + 864e5 };
+
+  if (h.m.n >= RL.perMin) return { retryAfter: Math.ceil((h.m.reset - now) / 1000), scope: "minute" };
+  if (h.d.n >= RL.perDay) return { retryAfter: Math.ceil((h.d.reset - now) / 1000), scope: "day" };
+
+  h.m.n++; h.d.n++; _global.n++;
+  return null;
+}
+
+// Bellek şişmesin: saatte bir süresi dolmuş kayıtları at
+setInterval(() => {
+  const now = Date.now();
+  for (const [ip, h] of _hits) if (now > h.d.reset && now > h.m.reset) _hits.delete(ip);
+}, 36e5).unref?.();
+
 // ---- Statik dosya tipleri ----
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -177,6 +220,11 @@ const server = http.createServer(async (req, res) => {
   }
   // --- Kelime bildirimi (rapor) ucu: reports.jsonl dosyasına ekler ---
   if (req.method === "POST" && req.url === "/api/report") {
+    const limited = rateLimit(req);
+    if (limited) {
+      res.writeHead(429, { "Content-Type": "application/json", "Retry-After": String(limited.retryAfter) });
+      return res.end(JSON.stringify({ error: "rate_limited", retryAfter: limited.retryAfter }));
+    }
     let raw = "";
     req.on("data", (c) => (raw += c));
     req.on("end", () => {
@@ -197,6 +245,18 @@ const server = http.createServer(async (req, res) => {
   }
   // --- API ucu ---
   if (req.method === "POST" && req.url === "/api/meaning") {
+    const limited = rateLimit(req);
+    if (limited) {
+      console.warn("Hız sınırı (" + limited.scope + "):", clientIp(req));
+      res.writeHead(429, { "Content-Type": "application/json", "Retry-After": String(limited.retryAfter) });
+      return res.end(JSON.stringify({
+        error: "rate_limited",
+        retryAfter: limited.retryAfter,
+        message: limited.scope === "minute"
+          ? "Çok hızlı gidiyorsun, biraz bekle."
+          : "Bugünlük kelime ekleme sınırına ulaştın, yarın devam edebilirsin."
+      }));
+    }
     let raw = "";
     req.on("data", (c) => (raw += c));
     req.on("end", async () => {
